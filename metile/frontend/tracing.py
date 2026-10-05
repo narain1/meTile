@@ -4,7 +4,8 @@ import threading
 from contextlib import contextmanager
 
 from metile.ir import tile_ir as tir
-from metile.ir.types import PtrType
+from metile.ir.ownership import ThreadLayout
+from metile.ir.types import PtrType, ScalarType, TileType
 
 
 class constexpr:
@@ -284,6 +285,7 @@ class TracingContext:
     def __init__(self, func_name: str):
         self.func = tir.Function(name=func_name)
         self._counter = 0
+        self._parameter_values: dict[int, tir.Value] = {}
 
     def _next_name(self) -> str:
         name = f"v{self._counter}"
@@ -306,6 +308,9 @@ class TracingProxy:
 
     def __init__(self, value: tir.Value):
         self._value = value
+        self._context = getattr(_active_ctx, "ctx", None)
+        if value.defining_op is None and self._context is not None:
+            self._context._parameter_values[id(value)] = value
 
     # Arithmetic
     def __add__(self, other):
@@ -402,6 +407,10 @@ class TracingProxy:
 def _to_value(x) -> tir.Value:
     """Convert a Python value or TracingProxy to a Tile IR Value."""
     if isinstance(x, TracingProxy):
+        if x._value.defining_op is None and x._context is None:
+            x._context = getattr(_active_ctx, "ctx", None)
+            if x._context is not None:
+                x._context._parameter_values[id(x._value)] = x._value
         return x._value
     if isinstance(x, (int, float)):
         ctx = _get_ctx()
@@ -447,9 +456,169 @@ def _unary(op_name: str, operand) -> TracingProxy:
     return TracingProxy(result)
 
 
+class LoopState:
+    """Explicit per-lane state; ``value`` snapshots and ``update`` assigns.
+
+    Declare before a runtime loop and update inside it. A zero-trip loop keeps
+    its initial value. Unlike rebinding a Python variable, updates do not rely
+    on recurrence inference. State is local to the declaring kernel scope;
+    it is neither shared memory nor an automatic differentiation boundary.
+    """
+
+    def __init__(self, value):
+        self._context = _get_ctx()
+        initial = self._checked_value(value)
+        if not isinstance(initial.type, (ScalarType, TileType)) or initial.type.dtype not in (
+            "f16",
+            "f32",
+            "i32",
+            "u32",
+        ):
+            raise TypeError("loop_state requires a numeric scalar or one-dimensional tile")
+        inline_matrix = (
+            isinstance(initial.type, TileType)
+            and initial.type.shape == (8, 8)
+            and initial.type.dtype in {"f16", "f32"}
+            and getattr(self._context.func.constexprs.get("SCHEDULE"), "backend", None)
+            == "simdgroup_inline"
+        )
+        if (
+            isinstance(initial.type, TileType)
+            and not inline_matrix
+            and (len(initial.type.shape) != 1 or initial.type.shape[0] <= 0)
+        ):
+            raise ValueError("loop_state supports only nonempty one-dimensional tiles")
+        self._state = self._context.add_op(tir.LoopState(value=initial))
+
+    def _checked_value(self, value):
+        if (
+            isinstance(value, TracingProxy)
+            and value._context is not None
+            and value._context is not self._context
+        ):
+            raise ValueError("loop_state operands cannot cross tracing contexts")
+        return _to_value(value)
+
+    def _check_context(self):
+        if _get_ctx() is not self._context:
+            raise ValueError("loop_state cannot be used across tracing contexts")
+
+    @property
+    def value(self) -> TracingProxy:
+        self._check_context()
+        return TracingProxy(self._context.add_op(tir.ReadLoopState(state=self._state)))
+
+    def update(self, value) -> None:
+        self._check_context()
+        replacement = self._checked_value(value)
+        if replacement.type != self._state.type:
+            raise TypeError("loop_state update must preserve the initial dtype, shape and layout")
+        self._context.add_op(tir.AssignLoopState(state=self._state, value=replacement))
+
+
+def loop_state(value) -> LoopState:
+    """Declare explicit mutable scalar or 1-D tile state, including loaded values."""
+    return LoopState(value)
+
+
+def scalar(value, dtype=None) -> TracingProxy:
+    """Create one explicit scalar SSA value.
+
+    Reusing the returned proxy across a runtime ``tile_range`` declares
+    loop-carried scalar state. This avoids relying on Python-literal identity
+    when expressing recurrences such as online softmax.
+    """
+    if isinstance(value, constexpr):
+        value = value._value
+    if not isinstance(value, (int, float)):
+        raise TypeError("scalar() value must be an int or float")
+    if dtype is None:
+        dtype = "f32" if isinstance(value, float) else "i32"
+    ctx = _get_ctx()
+    result = ctx.add_op(tir.Constant(value=value, dtype=dtype, explicit_scalar=True))
+    return TracingProxy(result)
+
+
+def cast(value, dtype) -> TracingProxy:
+    """Explicitly convert a scalar or tile to ``dtype``."""
+    if dtype not in ("f16", "f32", "i32", "u32"):
+        raise ValueError(f"unsupported cast dtype: {dtype}")
+    ctx = _get_ctx()
+    result = ctx.add_op(tir.Cast(value=_to_value(value), dtype=dtype))
+    return TracingProxy(result)
+
+
+def bitcast(value, dtype) -> TracingProxy:
+    """Reinterpret f32/i32/u32 scalar or tile bits without numeric conversion."""
+    context = _get_ctx()
+    if dtype not in ("f32", "i32", "u32"):
+        raise ValueError("bitcast target dtype must be f32, i32 or u32")
+    if not isinstance(value, TracingProxy):
+        raise TypeError("bitcast requires an explicitly typed scalar or tile proxy")
+    if value._context is not None and value._context is not context:
+        raise ValueError("bitcast operands cannot cross tracing contexts")
+    operand = _to_value(value)
+    operation = tir.Bitcast(value=operand, dtype=dtype)
+    operation.result_type()
+    if operand.type.dtype == dtype:
+        return value
+    return TracingProxy(context.add_op(operation))
+
+
 def exp(x) -> TracingProxy:
     """Element-wise exponential."""
     return _unary("exp", x)
+
+
+def exp2(value) -> TracingProxy:
+    """Element-wise base-two exponential."""
+    return _unary("exp2", value)
+
+
+def fast_cos(value) -> TracingProxy:
+    """Element-wise cosine using Metal's fast intrinsic, with angles in radians."""
+    return _unary("fast_cos", value)
+
+
+def fast_exp(x) -> TracingProxy:
+    """Element-wise exponential using Metal's fast-math intrinsic."""
+    return _unary("fast_exp", x)
+
+
+def fast_exp2(value) -> TracingProxy:
+    """Element-wise base-two exponential using Metal's fast intrinsic."""
+    operand = _to_value(value)
+    if not isinstance(operand.type, (ScalarType, TileType)) or operand.type.dtype not in {
+        "f16",
+        "f32",
+    }:
+        raise TypeError("fast_exp2 requires an f16 or f32 scalar or tile")
+    return TracingProxy(_get_ctx().add_op(tir.Unary(op="fast_exp2", operand=operand)))
+
+
+def fma(left, right, addend) -> TracingProxy:
+    """Compute a floating-point multiply-add with one final rounding."""
+    context = _get_ctx()
+    arguments = (left, right, addend)
+    proxies = [argument for argument in arguments if isinstance(argument, TracingProxy)]
+    dtype = proxies[0]._value.type.dtype if proxies else "f32"
+    operands = []
+    for argument in arguments:
+        if isinstance(argument, TracingProxy):
+            if argument._context is not None and argument._context is not context:
+                raise ValueError("fma operands cannot cross tracing contexts")
+            operands.append(_to_value(argument))
+        elif isinstance(argument, (int, float)) and not isinstance(argument, bool):
+            operands.append(context.add_op(tir.Constant(value=float(argument), dtype=dtype)))
+        else:
+            raise TypeError("fma operands must be floating proxies or real scalar literals")
+    operation = tir.Fma(left=operands[0], right=operands[1], addend=operands[2])
+    return TracingProxy(context.add_op(operation))
+
+
+def fast_sin(value) -> TracingProxy:
+    """Element-wise sine using Metal's fast intrinsic, with angles in radians."""
+    return _unary("fast_sin", value)
 
 
 def log(x) -> TracingProxy:
@@ -462,6 +631,11 @@ def sqrt(x) -> TracingProxy:
     return _unary("sqrt", x)
 
 
+def rsqrt(value) -> TracingProxy:
+    """Element-wise reciprocal square root using Metal's precise intrinsic."""
+    return _unary("rsqrt", value)
+
+
 def abs(x) -> TracingProxy:
     """Element-wise absolute value."""
     return _unary("abs", x)
@@ -470,6 +644,11 @@ def abs(x) -> TracingProxy:
 def tanh(x) -> TracingProxy:
     """Element-wise tanh."""
     return _unary("tanh", x)
+
+
+def reverse_bits(x) -> TracingProxy:
+    """Reverse the bits of a scalar 32-bit integer."""
+    return _unary("reverse_bits", x)
 
 
 def maximum(a, b) -> TracingProxy:
@@ -539,14 +718,13 @@ def tile_swizzle(
     Takes two program_id values and returns swizzled block coordinates.
     The compiler applies the reordering during codegen.
 
-    If not called, the compiler infers the best pattern automatically
-    (morton for GEMM, none for element-wise).
+    If not called, the compiler selects a safe locality schedule automatically.
 
     Args:
         pid_m: program_id for the M (row) axis.
         pid_n: program_id for the N (column) axis.
-        pattern: "morton" (2x2 Z-curve blocks), "diagonal", or "" (none).
-        block_size: Block size for Morton ordering (default 2).
+        pattern: "auto", "grouped2/4/8", "hilbert", "morton", "diagonal", or "linear".
+        block_size: 4 for Hilbert or 2 for Morton ordering.
 
     Returns:
         (pid_m, pid_n) — same proxies, swizzle is applied in codegen.
@@ -558,6 +736,9 @@ def tile_swizzle(
             pattern="morton", block_size=2,
         )
     """
+    from metile.compiler.schedules import validate_schedule
+
+    pattern = validate_schedule(pattern, block_size)
     ctx = _get_ctx()
     # Record the swizzle op in IR for visibility
     op = tir.TileSwizzle(
@@ -573,13 +754,16 @@ def tile_swizzle(
     return pid_m, pid_n
 
 
-def arange(start, end) -> TracingProxy:
+def arange(start, end, *, layout: ThreadLayout | None = None) -> TracingProxy:
     """Create a tile of sequential indices [start, start+size).
 
     `end` must be a compile-time constant int (the tile size).
     `start` can be a TracingProxy or int.
+    `layout` optionally assigns each logical tile element to a physical thread.
     """
     ctx = _get_ctx()
+    if not isinstance(start, (int, TracingProxy)) or isinstance(start, bool):
+        raise TypeError("arange origins must be integer scalars")
     if isinstance(end, int) and isinstance(start, int):
         size = end - start
         start_val = _to_value(start) if start != 0 else None
@@ -597,8 +781,15 @@ def arange(start, end) -> TracingProxy:
     else:
         start_val = None
 
-    op = tir.Arange(start=start_val, size=size)
+    op = tir.Arange(start=start_val, size=size, layout=layout)
     result = ctx.add_op(op)
+    return TracingProxy(result)
+
+
+def convert_layout(value, layout: ThreadLayout) -> TracingProxy:
+    """Redistribute a tile's physical thread ownership without changing its values."""
+    ctx = _get_ctx()
+    result = ctx.add_op(tir.ConvertLayout(value=_to_value(value), layout=layout))
     return TracingProxy(result)
 
 
@@ -760,6 +951,16 @@ def simd_broadcast(value, lane) -> TracingProxy:
     return TracingProxy(val)
 
 
+def simd_sum(value) -> TracingProxy:
+    """Sum a scalar across all lanes in the current simdgroup."""
+    return _unary("simd_sum", value)
+
+
+def simd_max(value) -> TracingProxy:
+    """Take the maximum scalar across the current simdgroup."""
+    return _unary("simd_max", value)
+
+
 def simd_lane_id() -> TracingProxy:
     """Thread's lane index within its simdgroup (0-31).
 
@@ -791,10 +992,10 @@ def tile_range(start, end, step=1, num_stages=1):
     body_ops: list[tir.Op] = []
     ctx.func.ops = body_ops
 
-    yield TracingProxy(iv_val)
-
-    # Restore and wrap captured body
-    ctx.func.ops = saved_ops
+    try:
+        yield TracingProxy(iv_val)
+    finally:
+        ctx.func.ops = saved_ops
     for_op = tir.ForRange(
         start=start_val,
         end=end_val,

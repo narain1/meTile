@@ -1,8 +1,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
-from metile.ir.types import BOOL, U32, PtrType, ScalarType
+from metile.ir.ownership import ThreadLayout
+from metile.ir.types import BOOL, U32, MatrixFragmentType, PtrType, ScalarType, VectorType
+
+if TYPE_CHECKING:
+    from metile.compiler.planning import SchedulePlan
+    from metile.compiler.staging import SoftwarePipeline
 
 
 @dataclass
@@ -62,8 +68,25 @@ class MValue:
     """An SSA value in Metal IR."""
 
     name: str
-    type: ScalarType | PtrType
+    type: ScalarType | PtrType | VectorType | MatrixFragmentType
     defining_op: MOp | None = field(default=None, repr=False)
+
+
+def resolve(val: MValue) -> MValue:
+    """Follow CSE forwarding to the value that is actually emitted.
+
+    Common subexpression elimination does not delete the redundant value; it points the loser's
+    `defining_op` at the winner, so two MValue objects with different names can name one
+    variable in the generated code. Anything reasoning about values has to resolve first. A
+    pass that keys on `name` or on object identity sees two independent values where the
+    emitter sees one, and for a scheduler that means a missing dependence edge and a kernel
+    that uses a variable before it is declared.
+    """
+    while (
+        val.defining_op and val.defining_op.result is not None and val.defining_op.result is not val
+    ):
+        val = val.defining_op.result
+    return val
 
 
 @dataclass
@@ -143,6 +166,18 @@ class MBinOp(MOp):
 
 
 @dataclass
+class MFma(MOp):
+    """Floating multiply-add with explicit single-rounding semantics."""
+
+    left: MValue = None
+    right: MValue = None
+    addend: MValue = None
+
+    def result_type(self) -> ScalarType:
+        return self.left.type
+
+
+@dataclass
 class MCast(MOp):
     """Type cast."""
 
@@ -154,13 +189,32 @@ class MCast(MOp):
 
 
 @dataclass
+class MBitcast(MOp):
+    """Reinterpret a scalar's bits without a numeric conversion."""
+
+    value: MValue = None
+    target_dtype: str = "u32"
+
+    def result_type(self) -> ScalarType:
+        if (
+            not isinstance(self.value.type, ScalarType)
+            or self.value.type.dtype not in {"f32", "i32", "u32"}
+            or self.target_dtype not in {"f32", "i32", "u32"}
+        ):
+            raise TypeError("bitcast requires f32, i32 or u32 scalar types")
+        return ScalarType(self.target_dtype)
+
+
+@dataclass
 class MUnary(MOp):
-    """Unary math operation (exp, log, sqrt, abs, neg)."""
+    """Unary scalar operation, including native simdgroup reductions."""
 
     op: str = ""
     operand: MValue = None
 
     def result_type(self) -> ScalarType:
+        if self.op == "reverse_bits":
+            return U32
         return self.operand.type
 
 
@@ -195,6 +249,8 @@ class DeviceLoad(MOp):
     ptr: MValue = None
     index: MValue = None
     dtype: str = "f32"
+    mask: MValue | None = None
+    other: MValue | None = None
 
     def result_type(self) -> ScalarType:
         return ScalarType(self.dtype)
@@ -207,9 +263,60 @@ class DeviceStore(MOp):
     ptr: MValue = None
     index: MValue = None
     value: MValue = None
+    mask: MValue | None = None
 
     def result_type(self):
         return None
+
+
+@dataclass
+class MVectorLoad(MOp):
+    """Guarded packed access with four independently masked scalar fallbacks."""
+
+    ptr: MValue = None
+    indices: tuple[MValue, ...] = ()
+    masks: tuple[MValue | None, ...] = (None,) * 4
+    others: tuple[MValue | None, ...] = (None,) * 4
+    dtype: str = "f32"
+
+    def result_type(self) -> VectorType:
+        return VectorType(self.dtype, 4)
+
+
+@dataclass
+class MVectorExtract(MOp):
+    """Expose one scalar from a grouped memory value without changing ownership."""
+
+    value: MValue = None
+    lane: int = 0
+
+    def result_type(self) -> ScalarType:
+        return ScalarType(self.value.type.dtype)
+
+
+@dataclass
+class MVectorStore(MOp):
+    """Guarded packed store preserving four independent scalar store masks."""
+
+    ptr: MValue = None
+    indices: tuple[MValue, ...] = ()
+    values: tuple[MValue, ...] = ()
+    masks: tuple[MValue | None, ...] = (None,) * 4
+    dtype: str = "f32"
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MPointerOffset(MOp):
+    """Declare a typed device pointer at a symbolic element offset."""
+
+    ptr: MValue = None
+    offset: str = "0"
+
+    def result_type(self) -> PtrType:
+        return self.ptr.type
 
 
 @dataclass
@@ -219,6 +326,8 @@ class MThreadgroupLoad(MOp):
     array_name: str = ""
     index: MValue = None
     dtype: str = "f32"
+    mask: MValue | None = None
+    other: MValue | None = None
 
     def result_type(self) -> ScalarType:
         return ScalarType(self.dtype)
@@ -231,9 +340,29 @@ class MThreadgroupStore(MOp):
     array_name: str = ""
     index: MValue = None
     value: MValue = None
+    mask: MValue | None = None
 
     def result_type(self):
         return None
+
+
+@dataclass
+class MThreadIndexMap(MOp):
+    thread: MValue = None
+    layout: ThreadLayout | None = None
+
+    def result_type(self) -> ScalarType:
+        return ScalarType("i32")
+
+
+@dataclass
+class MSimdShuffle(MOp):
+    value: MValue = None
+    lane: MValue = None
+    dtype: str = "f32"
+
+    def result_type(self) -> ScalarType:
+        return ScalarType(self.dtype)
 
 
 @dataclass
@@ -316,6 +445,7 @@ class MBarrier(MOp):
 
     kind: str = "threadgroup"
     flags: str = "mem_threadgroup"
+    condition: str | None = None
 
     def result_type(self):
         return None
@@ -336,6 +466,7 @@ class MThreadgroupReduce(MOp):
     sgid: MValue = None
     slid: MValue = None
     dtype: str = "f32"
+    replicate_partials: bool = False
 
     def result_type(self) -> ScalarType:
         return ScalarType(self.dtype)
@@ -370,6 +501,9 @@ class MVarDecl(MOp):
     var_name: str = ""
     init_value: MValue = None
     dtype: str = "f32"
+    # True when the variable stands in for a per-thread tile element, so a vectorized
+    # loop must declare it at the vector width and broadcast the initial value.
+    tile_valued: bool = False
 
     def result_type(self):
         return None
@@ -398,6 +532,112 @@ class IfBlock(MOp):
 
 
 @dataclass
+class MFragmentInit(MOp):
+    """Initialize one opaque SIMDgroup matrix with zero."""
+
+    dtype: str = "f32"
+
+    def result_type(self):
+        return MatrixFragmentType(self.dtype)
+
+
+@dataclass
+class MFragmentLoad(MOp):
+    """Read a shared tile or a masked device tile through explicit scratch."""
+
+    ptr: MValue = None
+    row: MValue = None
+    column: MValue = None
+    row_stride: int = 0
+    column_stride: int = 1
+    base_offset: int | MValue = 0
+    transpose: bool = False
+    dtype: str = "f32"
+    shape: tuple[MValue, MValue] | None = None
+    scratch: MValue | None = None
+    full_tile: bool = False
+
+    def result_type(self):
+        return MatrixFragmentType(self.dtype)
+
+
+@dataclass
+class MFragmentStore(MOp):
+    """Write a shared tile or a masked device tile through explicit scratch."""
+
+    ptr: MValue = None
+    row: MValue = None
+    column: MValue = None
+    row_stride: int = 0
+    column_stride: int = 1
+    base_offset: int | MValue = 0
+    transpose: bool = False
+    value: MValue = None
+    shape: tuple[MValue, MValue] | None = None
+    scratch: MValue | None = None
+    full_tile: bool = False
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MFragmentDot(MOp):
+    """One composable matrix multiply-accumulate with an FP32 accumulator."""
+
+    left: MValue = None
+    right: MValue = None
+    accumulator: MValue = None
+
+    def result_type(self):
+        return MatrixFragmentType("f32")
+
+
+@dataclass
+class MFragmentElementwise(MOp):
+    """Apply a pointwise operation without assuming a matrix's lane ownership."""
+
+    operation: str = "add"
+    operands: tuple[MValue, ...] = ()
+    dtype: str = "f32"
+
+    def result_type(self):
+        return MatrixFragmentType(self.dtype)
+
+
+@dataclass
+class MFragmentStateInit(MOp):
+    """Declare explicit register-resident mutable matrix state."""
+
+    state_name: str = ""
+    value: MValue = None
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MFragmentStateRead(MOp):
+    """Snapshot mutable matrix state without CSE across later assignments."""
+
+    state: MValue = None
+
+    def result_type(self):
+        return self.state.type
+
+
+@dataclass
+class MFragmentStateAssign(MOp):
+    """Update explicit matrix state in program order."""
+
+    state_name: str = ""
+    value: MValue = None
+
+    def result_type(self):
+        return None
+
+
+@dataclass
 class MForLoop(MOp):
     """For loop."""
 
@@ -406,6 +646,9 @@ class MForLoop(MOp):
     end: MValue | int = 0
     step: int = 1
     body: list[MOp] = field(default_factory=list)
+    index_alias: str | None = None
+    index_expression: str | None = None
+    staging: SoftwarePipeline | None = None
 
     def result_type(self):
         return None
@@ -587,12 +830,463 @@ class MTensorViewDecl(MOp):
 class MTileSchedule(MOp):
     """Compute tile coordinates with optional cache-friendly scheduling.
 
-    Patterns: "morton" (2x2 Z-curve), "diagonal", "" (linear).
+    Patterns include grouped M-tile families, Hilbert, Morton, diagonal, and linear.
     """
 
-    pattern: str = "morton"
+    pattern: str = "auto"
     block_m: int = 128
     block_n: int = 64
+    block_size: int = 4
+    grid_m: int | None = None
+    grid_n: int | None = None
+    is_static: bool = False
+    encoding: str = "auto"
+    description_bits: int | None = None
+    symmetry_group: str | None = None
+    axis_interchangeable: bool = False
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MBlockScaledTensorViewDecl(MOp):
+    """Declare dense A/C views and the reusable dequantized B tile view."""
+
+    ptr_a: MValue = None
+    ptr_c: MValue = None
+    m: int = 0
+    n: int = 0
+    k: int = 0
+    block_k: int = 32
+    block_n: int = 64
+    stage_type: str = "float"
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MBlockScaledTileLoad(MOp):
+    """Decode one block-scaled KxN tile into threadgroup memory."""
+
+    ptr_values: MValue = None
+    ptr_scales: MValue = None
+    bits: int = 4
+    matrix_n: int = 0
+    block_k: int = 32
+    block_n: int = 64
+    num_threads: int = 128
+    stage_type: str = "float"
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxGemmSetup(MOp):
+    """Set up one 32x32 register-fragment GEMM tile per simdgroup."""
+
+    block_m: int = 64
+    block_n: int = 64
+    wm: int = 2
+    wn: int = 2
+    m: int = 0
+    n: int = 0
+    k: int = 0
+    left_type: str = "float"
+    right_type: str = "float"
+    relaxed: bool = True
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MSimdgroupQMVLayout(MOp):
+    """Map each SIMDgroup to consecutive output-major matrix rows."""
+
+    outputs_per_simdgroup: int = 4
+    simdgroups_per_threadgroup: int = 4
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MDotAccumulatorInit(MOp):
+    """Initialize one output-major projection accumulator per result row."""
+
+    outputs_per_simdgroup: int = 4
+    rows: int = 1
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MDotAccumulate(MOp):
+    """Accumulate one output-major matrix-vector product over one K step.
+
+    With ``rows > 1`` each weight fragment is loaded once and reused across every
+    activation row, so weight traffic stays flat while the work scales. That is what
+    makes small-batch decode faster than issuing one matrix-vector product per row.
+    """
+
+    ptr_input: MValue = None
+    ptr_weight: MValue = None
+    input_features: int = 0
+    outputs_per_simdgroup: int = 4
+    elements_per_lane: int = 4
+    rows: int = 1
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MDotResidualStore(MOp):
+    """Reduce dot products, add a low-precision residual, and store result rows."""
+
+    ptr_residual: MValue = None
+    ptr_output: MValue = None
+    outputs_per_simdgroup: int = 4
+    round_intermediates: str = "half"
+    rows: int = 1
+    output_features: int = 0
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MPairedDotAccumulatorInit(MOp):
+    """Initialize paired projection accumulators for one SIMDgroup."""
+
+    outputs_per_simdgroup: int = 4
+    rows: int = 1
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MPairedDotAccumulate(MOp):
+    """Accumulate two output-major matrix-vector products over one K step.
+
+    As with :class:`MDotAccumulate`, ``rows`` > 1 reuses each gate/up weight fragment
+    across every activation row so a batch of tokens shares one pass over the weights.
+    """
+
+    ptr_input: MValue = None
+    ptr_left: MValue = None
+    ptr_right: MValue = None
+    ptr_interleaved: MValue = None
+    input_features: int = 0
+    outputs_per_simdgroup: int = 4
+    elements_per_lane: int = 4
+    k_offset: int = 0
+    rows: int = 1
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MPairedDotSwiGLUStore(MOp):
+    """Reduce paired dot products, apply SwiGLU, and store output rows."""
+
+    ptr_output: MValue = None
+    outputs_per_simdgroup: int = 4
+    fast_math: bool = False
+    round_intermediates: str = "half"
+    rows: int = 1
+    output_features: int = 0
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxGemmRun(MOp):
+    """Load aligned 16x16 fragments and execute two 16x32x16 MPP MMAs."""
+
+    ptr_a: MValue = None
+    ptr_b: MValue = None
+    k_offset: int = 0
+    row_bound: int = 0
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxBlockScaledRun(MOp):
+    """Decode one aligned MXFP fragment and execute NAX register MMAs."""
+
+    ptr_a: MValue = None
+    ptr_values: MValue = None
+    ptr_scales: MValue = None
+    bits: int = 4
+    fragment_type: str = "float"
+    row_bound: int = 0
+    k_offset: int = 0
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxAffineRun(MOp):
+    """Decode one aligned affine-quantized fragment and execute NAX MMAs."""
+
+    ptr_a: MValue = None
+    ptr_values: MValue = None
+    ptr_scales: MValue = None
+    ptr_biases: MValue = None
+    group_size: int = 64
+    fragment_type: str = "half"
+    row_bound: int = 1
+    k_offset: int = 0
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxGemmStore(MOp):
+    """Store the four 16x16 accumulator fragments for one simdgroup."""
+
+    ptr_c: MValue = None
+    row_bound: int = 0
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxGemmEpilogue(MOp):
+    """Apply a fused element-wise chain to all NAX accumulator fragments."""
+
+    operations: list[tuple] = field(default_factory=list)
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxTileLayout(MOp):
+    """Map a simdgroup and its lanes onto one register-resident output tile."""
+
+    block_m: int = 64
+    block_n: int = 64
+    wn: int = 2
+    m: int = 0
+    n: int = 0
+    k: int = 0
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxAccumulatorInit(MOp):
+    """Declare register fragments that persist across the reduction loop."""
+
+    names: tuple[str, ...] = ("d00", "d01", "d10", "d11")
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxAccumulatorReset(MOp):
+    """Reset existing register fragments for a new reduction lifetime."""
+
+    names: tuple[str, ...] = ("d00", "d01", "d10", "d11")
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxMatmul2dDecl(MOp):
+    """Declare the native MPP operator; relaxed input precision is separate from fast math."""
+
+    m: int = 16
+    n: int = 32
+    k: int = 16
+    left_type: str = "float"
+    right_type: str = "float"
+    accumulator_type: str = "float"
+    relaxed: bool = True
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxLoadFragment(MOp):
+    """Load one eight-element left or right register fragment."""
+
+    ptr: MValue = None
+    name: str = ""
+    operand: str = "left"
+    row_offset: int = 0
+    col_offset: int = 0
+    k_offset: int = 0
+    row_bound: int = 0
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxLoadBlockScaledFragment(MOp):
+    """Decode one eight-element block-scaled right register fragment."""
+
+    ptr_values: MValue = None
+    name: str = ""
+    scale: str = ""
+    bits: int = 4
+    col_offset: int = 0
+    k_offset: int = 0
+    fragment_type: str = "float"
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxLoadBlockScale(MOp):
+    """Load and decode one four-column E8M0 scale fragment."""
+
+    ptr_scales: MValue = None
+    name: str = ""
+    col_offset: int = 0
+    k_offset: int = 0
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxLoadAffineFragment(MOp):
+    """Decode one eight-element affine uint4 right register fragment."""
+
+    ptr_values: MValue = None
+    name: str = ""
+    scale: str = ""
+    bias: str = ""
+    col_offset: int = 0
+    k_offset: int = 0
+    fragment_type: str = "half"
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxLoadAffineParameters(MOp):
+    """Load four FP16 affine scales and biases for one K group."""
+
+    ptr_scales: MValue = None
+    ptr_biases: MValue = None
+    scale_name: str = ""
+    bias_name: str = ""
+    group_size: int = 64
+    col_offset: int = 0
+    k_offset: int = 0
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxPackRight(MOp):
+    """Pack two vector fragments into the native right cooperative tensor."""
+
+    low: str = "b0"
+    high: str = "b1"
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxFmaFragment(MOp):
+    """Execute one native 16x32x16 MMA and unpack its destination."""
+
+    left: str = "a0"
+    destination_low: str = "d00"
+    destination_high: str = "d01"
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxApplyFragment(MOp):
+    """Apply a fused element-wise chain to one register fragment."""
+
+    source: str = "d00"
+    operations: list[tuple] = field(default_factory=list)
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxBinaryFragment(MOp):
+    """Combine two register fragments with an element-wise operation."""
+
+    left: str = "d00"
+    right: str = "d01"
+    destination: str = ""
+    operation: str = "multiply"
+    fast_math: bool = True
+    round_inputs: str = ""
+    round_intermediates: str = ""
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxSpillFragment(MOp):
+    """Spill one per-lane NAX fragment to threadgroup scratch."""
+
+    source: str = "d00"
+    scratch_name: str = "nax_scratch"
+    slot: int = 0
+    slots_per_simdgroup: int = 1
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxReloadFragment(MOp):
+    """Reload one per-lane NAX fragment from threadgroup scratch."""
+
+    destination: str = "d00"
+    scratch_name: str = "nax_scratch"
+    slot: int = 0
+    slots_per_simdgroup: int = 1
+
+    def result_type(self):
+        return None
+
+
+@dataclass
+class MNaxStoreFragment(MOp):
+    """Store one 16x16 accumulator fragment to the output matrix."""
+
+    ptr_c: MValue = None
+    source: str = "d00"
+    row_offset: int = 0
+    col_offset: int = 0
+    row_bound: int = 0
 
     def result_type(self):
         return None
@@ -632,7 +1326,11 @@ class MCoopTensorInit(MOp):
     ct_name: str = "cT"
     acc_type: str = "float"
     in_type: str = "float"
+    left_type: str | None = None
+    right_type: str | None = None
     use_separated: bool = False
+    left_address_space: str = "device"
+    right_address_space: str = "device"
 
     def result_type(self):
         return None
@@ -699,6 +1397,7 @@ class MCoopTensorStore(MOp):
 
     ct_name: str = "cT"
     output_slice: str = "mC"  # name of the output tensor slice
+    output_type: str | None = None
 
     def result_type(self):
         return None
@@ -714,6 +1413,12 @@ class MFunction:
     grid: tuple[int, int, int] = (1, 1, 1)
     threadgroup_size: tuple[int, int, int] = (256, 1, 1)
     kernel_type: str = "elementwise"  # "elementwise" or "gemm"
+    dimension_bindings: dict[str, MValue | int] = field(default_factory=dict)
+    schedule_plan: SchedulePlan | None = None
+    value_layouts: tuple = ()
+    layout_conversions: tuple = ()
+    register_reductions: tuple = ()
+    layout_optimizations: object = None
 
     def add_op(self, op: MOp, name: str | None = None) -> MValue | None:
         rt = op.result_type() if hasattr(op, "result_type") else None

@@ -1,125 +1,182 @@
-Tile Operations & Hardware Mapping
-===================================
+Tile Operations and Hardware Mapping
+====================================
 
-meTile's tile operations are the bridge between your Python code and Apple GPU hardware.
-This page explains how ``dot``, ``tile_load``, and ``tile_store`` map to the actual
-hardware instructions.
+A matrix tile describes part of the computation, not a fixed sequence of GPU
+instructions. The compiler decides how threads load it, hold its accumulators
+and perform ``dot``, within the limits of the tile sizes, dtype, device and
+schedule requirements.
 
+See :doc:`/examples/matmul` for a working example. New kernels should
+declare ``metile.tensor(..., block_shape=...)`` views so the compiler knows
+their dimensions, bounds, and memory layouts. The older ``tile_load`` and
+``tile_store`` interface remains available for existing kernels.
 
-The Two Backends
+Matrix backends
+---------------
+
+**SIMDgroup matrix operations** use ``simdgroup_matrix<..., 8, 8>`` fragments.
+Threads cooperate to stage inputs in threadgroup memory, and each 32-thread
+SIMDgroup computes matrix fragments. Several fragments and SIMDgroups cover a
+larger program-owned output tile.
+
+**Metal 4 tensor operations** use ``matmul2d`` and ``cooperative_tensor``.
+meTile checks both the runtime GPU family and whether the selected offline
+compiler accepts the required Metal 4 headers and language standard. The
+standard GEMM planner selects direct device loads for this path. Explicit
+threadgroup-staging requirements select the SIMDgroup matrix path instead.
+
+**NAX fragment lowering** expresses the direct tensor-ops path as smaller
+Metal IR operations. It is tuned for the M5 workloads measured in this
+repository. Its current matrix schedule requires 32-by-32 output fragments
+per SIMDgroup, a reduction tile of 16, and aligned output-column and reduction
+dimensions. It is not a fallback for arbitrary ragged matrices.
+
+Automatic selection chooses a legal implementation; an ordinary launch does
+not benchmark every backend. Use autotuning to compare schedules, or
+``SCHEDULE=metile.Schedule(...)`` to require a particular supported plan.
+See :doc:`execution-schedules`.
+
+How tiling works
 ----------------
-
-meTile automatically selects the best backend for your hardware when compiling GEMM kernels:
-
-**Simdgroup Matrix (M1/M2/M3)**
-   Uses ``simdgroup_matrix<float, 8, 8>``, Apple's 8x8 matrix multiply-accumulate
-   primitive. Each simdgroup (32 threads) collaboratively computes an 8x8 tile.
-   The compiler tiles the output across multiple simdgroups and uses threadgroup
-   (shared) memory to stage data.
-
-**Metal 4 Tensor Ops (M4+)**
-   Uses ``matmul2d`` with ``cooperative_tensor``, Metal 4's hardware matrix multiply
-   descriptors. Each simdgroup independently loads data from device memory into
-   register-resident cooperative tensors and runs the MMA. No threadgroup memory needed.
-
-You write the same kernel code for both. The ``lower()`` function in the compiler inspects
-your hardware and chooses the right path.
-
-
-How Tiling Works
-----------------
-
-A GEMM kernel tiles the computation into blocks. Each program instance computes
-one output tile, iterating over K to accumulate partial products:
 
 .. image:: /_static/tiling-overview.svg
-   :alt: Output matrix tiled into blocks, with K-loop detail showing tile_load and dot accumulation
+   :target: ../_static/tiling-overview.svg
+   :alt: Programs own output tiles and accumulate products from paired tiles along the reduction axis
    :width: 100%
 
-.. code-block:: python
+A program owns one ``BLOCK_M``-by-``BLOCK_N`` output tile. It initializes
+a float32 accumulator, then iterates over the reduction dimension in
+``BLOCK_K`` steps. Each ``dot`` adds a left/right tile product to that
+accumulator. The completed tile is stored once after the loop.
 
-   acc = metile.zeros((BLOCK_M, BLOCK_N))
-   for k in metile.tile_range(0, K, BLOCK_K):
-       a = metile.tile_load(A, row, k, K, (BLOCK_M, BLOCK_K))
-       b = metile.tile_load(B, k, col, N, (BLOCK_K, BLOCK_N))
-       acc = metile.dot(a, b, acc)    # acc += a @ b
-
-
-Compiler Constexprs
--------------------
-
-The tile sizes are compile-time constants that control how the hardware is used:
+Tensor descriptors supply logical bounds for partial loads and stores.
+Current matrix lowering requires matching float32 or float16 input/output
+storage and supported contiguous row-major layouts. The output must use a
+separate allocation from the inputs. Declaring arbitrary strides does not
+make them valid for every backend, and the caller must provide the storage
+described by the declared bounds.
 
 .. list-table::
    :header-rows: 1
+   :widths: 20 50 30
 
-   * - Constexpr
+   * - Setting
      - Meaning
-     - Typical Values
+     - Example values
    * - ``BLOCK_M``
-     - Output tile rows
-     - 64, 128
-   * - ``BLOCK_N``
-     - Output tile columns
-     - 64, 128
-   * - ``BLOCK_K``
-     - K-loop step size
+     - Output rows owned by a program
      - 32, 64, 128
-   * - ``WM``
-     - Simdgroup grid rows (tensor_ops only)
-     - 2, 4
-   * - ``WN``
-     - Simdgroup grid cols (tensor_ops only)
-     - 2, 4
+   * - ``BLOCK_N``
+     - Output columns owned by a program
+     - 32, 64, 128
+   * - ``BLOCK_K``
+     - Reduction tile width
+     - 16, 32, 64
+   * - ``WM``, ``WN``
+     - Requested SIMDgroup grid over the output tile
+     - 2-by-2 or 4-by-4
 
-``WM`` and ``WN`` control how many simdgroups tile the output block. With ``WM=4, WN=4``,
-16 simdgroups each handle a ``(BLOCK_M/WM) x (BLOCK_N/WN)`` = 32x32 subtile:
+Not every combination of these example values is legal. The planner checks
+thread count, fragment geometry, shared memory and backend constraints. With
+a 128-by-128 output tile and a 4-by-4 tensor-ops SIMDgroup grid, each of the
+16 SIMDgroups owns a 32-by-32 subtile:
 
 .. image:: /_static/simdgroup-layout.svg
-   :alt: 4x4 simdgroup grid layout, 16 simdgroups each handling a 32x32 subtile
+   :target: ../_static/simdgroup-layout.svg
+   :alt: Sixteen SIMDgroups divide a 128 by 128 output tile into 32 by 32 subtiles
    :width: 100%
 
+Float16 input storage can reduce bandwidth and register use while retaining
+float32 accumulation on supported paths. Float32 tensor-ops configurations
+may request relaxed precision. The accumulation dtype alone does not promise
+bitwise agreement with a CPU or another backend; validate the selected path
+against the accuracy requirements of the application.
 
-Fused Epilogues
----------------
+Pointwise epilogues
+---------------------
 
-The compiler detects element-wise operations applied to the accumulator after the GEMM loop
-and fuses them into the kernel. No extra memory traffic:
+The compiler can apply supported arithmetic after the reduction loop and
+before the output store. This lets ReLU, scaling and suitable GELU or SiLU
+expressions avoid an intermediate device-memory write/read and a second launch.
 
-.. code-block:: python
+The descriptor epilogue extractor follows the stored expression's dependency
+graph. It supports selected unary, arithmetic, comparison, selection, and cast
+operations rooted in the float32 accumulator, with independent scalar
+coefficients. Extra memory accesses, reductions, incompatible tile types,
+and unsupported control flow are outside this contract.
 
-   acc = metile.dot(a, b, acc)
+Fusion still needs instructions and registers, so measure the complete kernel
+to see whether it helps. Inspect ``dispatch.explain()`` alongside the
+timings. See :doc:`execution-schedules` for the supported epilogue contract.
 
-   # These are fused into the GEMM, no global memory round-trip
-   acc = metile.where(acc > 0, acc, 0)      # ReLU
-   acc = acc * scale                          # scale
-   acc = metile.exp(acc)                      # unary
+Tile traversal
+--------------
 
-Supported epilogues: ``where`` (ReLU), ``exp``, ``log``, ``sqrt``, ``abs``, ``tanh``,
-scalar multiply, scalar add.
-
-
-Tile Scheduling
----------------
-
-For 2D grids, the order in which tiles are assigned to threadgroups affects L2 cache locality.
-meTile supports several scheduling patterns:
+Changing the mapping from threadgroups to output coordinates can improve
+cache reuse. It does not control the order in which the GPU runs threadgroups.
 
 .. image:: /_static/morton-swizzle.svg
-   :alt: Morton Z-order vs linear tile scheduling, showing how 2x2 blocks share L2 cache
+   :target: ../_static/morton-swizzle.svg
+   :alt: Linear and Morton mappings visit output tiles in different coordinate orders
    :width: 100%
 
-**Diagonal**:
-   Column assignment is rotated by the row index. Distributes memory traffic.
+The supported patterns include:
 
-**Linear**:
-   Simple row-major assignment. No locality optimization.
+* ``linear``: a simple baseline mapping.
+* ``diagonal``: rotate a column coordinate according to its row.
+* ``grouped2``, ``grouped4``, ``grouped8``: traverse small groups of
+  neighboring output-row tiles before moving across columns.
+* ``morton``: traverse complete 2-by-2 panels in Z order.
+* ``hilbert``: traverse complete 4-by-4 panels with a Hilbert mapping.
 
-The compiler applies Morton scheduling by default. You can override it:
+Inside a matrix kernel, an explicit request looks like this:
 
 .. code-block:: python
 
-   pid_m, pid_n = metile.tile_swizzle(
+   tile_row, tile_column = metile.tile_swizzle(
        metile.program_id(0), metile.program_id(1),
        pattern="morton", block_size=2,
    )
+
+Use ``block_size=4`` for Hilbert. Morton and Hilbert requests fall back to
+a valid traversal when the grid cannot be divided into their required panels.
+With ``pattern="auto"``, schedule algebra compares finite permutations and
+removes equivalent candidates before selection. This compiler-side search
+does not run and time candidates on the GPU.
+
+Fragment operations and live values
+-----------------------------------
+
+The ``decompose_nax_fragments`` pass expands NAX setup, reduction,
+epilogue, and store operations into smaller pieces: tile/lane layout,
+accumulator initialization, vector fragment loads, cooperative-tensor
+packing, matrix multiply, pointwise apply, and fragment stores. Passes can
+then transform those pieces without replacing an entire shader template.
+
+Dense GEMM candidates vary reduction epochs and may preload two adjacent
+reduction fragments before their matrix operations. Other candidates move
+epoch fences or omit a redundant initial fence. These choices change address
+arithmetic and the lifetimes of values, so their benefit depends on the shape
+and target. They belong to the measured search policy, not to the mathematical
+definition of ``dot``.
+
+Packed-weight paths
+-------------------
+
+MXFP4 and MXFP8 lowering decodes E2M1/E4M3 values and E8M0 scales as fragments
+are consumed. It can compare threadgroup staging with direct fragment
+execution without materializing the full dense weight matrix in device
+memory. Candidate fragment representations and paired reduction steps trade
+scale reuse against register pressure.
+
+Affine uint4 lowering uses the same fragment IR. Scale/bias loads are reused
+over supported 64-value reduction groups, and packed nibbles are decoded into
+half-precision matrix inputs. SwiGLU can combine gate and up accumulators
+while they are live. A sequential variant spills and reloads an intermediate
+fragment through threadgroup scratch to shorten overlapping lifetimes.
+
+These specialized paths have format, shape, and toolchain restrictions.
+The public block-scaled runtime currently requires output dimensions divisible
+by 64 and a reduction dimension divisible by 32, plus Metal 4 tensor-ops
+support. See :doc:`/api/reference` for its entry points and
+:doc:`mlx-backend` for model-level integration.

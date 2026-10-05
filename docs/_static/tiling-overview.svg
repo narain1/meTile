@@ -1,105 +1,51 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 520" font-family="'Comfortaa', 'Nunito', 'Varela Round', system-ui, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 688" role="img" aria-labelledby="title description" font-family="Inter, DejaVu Sans, Arial, sans-serif">
+  <title id="title">Partition the output. Reuse the tile program.</title>
+  <desc id="description">A two-dimensional launch grid assigns one output tile to each program. The program initializes an accumulator, loads paired A and B tiles along K, accumulates dot products, and stores once. The compiler selects a supported matrix backend.</desc>
   <defs>
-    <style>
-      @import url('https://fonts.googleapis.com/css2?family=Comfortaa:wght@400;600;700&amp;display=swap');
-    </style>
-    <marker id="arr" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1 L 8 5 L 0 9 z" fill="#444"/>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1L8 5L1 9" fill="none" stroke="#536677" stroke-width="1.5" stroke-linejoin="round" />
     </marker>
   </defs>
-
-  <rect width="760" height="520" fill="#fff"/>
-
-  <text x="380" y="32" text-anchor="middle" font-size="17" font-weight="bold" fill="#2563eb">How Tiling Works</text>
-
-  <!-- ====== Matrix C tiled grid ====== -->
-  <text x="130" y="66" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">Output matrix C (M x N)</text>
-
-  <rect x="30" y="80" width="200" height="200" rx="10" fill="#dbeafe" stroke="#333" stroke-width="2"/>
-
-  <!-- Grid lines -->
-  <line x1="130" y1="80" x2="130" y2="280" stroke="#93c5fd" stroke-width="1"/>
-  <line x1="30" y1="180" x2="230" y2="180" stroke="#93c5fd" stroke-width="1"/>
-
-  <!-- Tile labels -->
-  <text x="80" y="136" text-anchor="middle" font-size="12" font-weight="bold" fill="#1e40af">pid=(0,0)</text>
-  <text x="80" y="154" text-anchor="middle" font-size="10" fill="#999">BM x BN</text>
-  <text x="180" y="136" text-anchor="middle" font-size="11" fill="#888">pid=(0,1)</text>
-  <text x="80" y="236" text-anchor="middle" font-size="11" fill="#888">pid=(1,0)</text>
-  <text x="180" y="236" text-anchor="middle" font-size="11" fill="#888">pid=(1,1)</text>
-
-  <!-- Highlight tile (0,0) -->
-  <rect x="30" y="80" width="100" height="100" rx="6" fill="#60a5fa" opacity="0.35" stroke="#1d4ed8" stroke-width="2.5"/>
-
-  <!-- Dimension labels -->
-  <text x="130" y="300" text-anchor="middle" font-size="11" fill="#888">N</text>
-  <text x="18" y="180" font-size="11" fill="#888" transform="rotate(-90,18,180)">M</text>
-
-  <text x="130" y="322" text-anchor="middle" font-size="11" fill="#555">grid = (ceil(M/BM), ceil(N/BN))</text>
-
-  <!-- ====== Arrow ====== -->
-  <line x1="250" y1="170" x2="300" y2="170" stroke="#444" stroke-width="2" marker-end="url(#arr)"/>
-  <text x="275" y="160" text-anchor="middle" font-size="10" fill="#555" font-style="italic">zoom in</text>
-
-  <!-- ====== Inside pid=(0,0): K-loop ====== -->
-  <rect x="310" y="56" width="430" height="440" rx="14" fill="#fce4ec" stroke="#333" stroke-width="2"/>
-  <text x="525" y="84" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">Inside pid=(0,0)</text>
-
-  <!-- K iteration 0 -->
-  <text x="525" y="114" text-anchor="middle" font-size="11" font-weight="bold" fill="#555">k = 0</text>
-
-  <rect x="340" y="124" width="90" height="64" rx="8" fill="#c8e6c9" stroke="#333" stroke-width="1.5"/>
-  <text x="385" y="152" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">A tile</text>
-  <text x="385" y="168" text-anchor="middle" font-size="9" fill="#666">BM x BK</text>
-
-  <text x="445" y="160" text-anchor="middle" font-size="16" font-weight="bold" fill="#333">x</text>
-
-  <rect x="462" y="124" width="70" height="64" rx="8" fill="#bbdefb" stroke="#333" stroke-width="1.5"/>
-  <text x="497" y="152" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">B tile</text>
-  <text x="497" y="168" text-anchor="middle" font-size="9" fill="#666">BK x BN</text>
-
-  <text x="553" y="160" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">+=</text>
-
-  <rect x="578" y="124" width="80" height="64" rx="8" fill="#fff9c4" stroke="#333" stroke-width="1.5"/>
-  <text x="618" y="152" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">acc</text>
-  <text x="618" y="168" text-anchor="middle" font-size="9" fill="#666">BM x BN</text>
-
-  <!-- Arrow down -->
-  <line x1="525" y1="198" x2="525" y2="226" stroke="#444" stroke-width="1.5" marker-end="url(#arr)"/>
-  <text x="545" y="216" font-size="10" fill="#555" font-style="italic">k += BK</text>
-
-  <!-- K iteration 1 -->
-  <text x="525" y="246" text-anchor="middle" font-size="11" font-weight="bold" fill="#555">k = BK</text>
-
-  <rect x="340" y="256" width="90" height="64" rx="8" fill="#c8e6c9" stroke="#333" stroke-width="1.5"/>
-  <text x="385" y="284" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">A tile</text>
-  <text x="385" y="300" text-anchor="middle" font-size="9" fill="#666">BM x BK</text>
-
-  <text x="445" y="292" text-anchor="middle" font-size="16" font-weight="bold" fill="#333">x</text>
-
-  <rect x="462" y="256" width="70" height="64" rx="8" fill="#bbdefb" stroke="#333" stroke-width="1.5"/>
-  <text x="497" y="284" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">B tile</text>
-  <text x="497" y="300" text-anchor="middle" font-size="9" fill="#666">BK x BN</text>
-
-  <text x="553" y="292" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">+=</text>
-
-  <rect x="578" y="256" width="80" height="64" rx="8" fill="#fff9c4" stroke="#333" stroke-width="1.5"/>
-  <text x="618" y="284" text-anchor="middle" font-size="11" font-weight="bold" fill="#333">acc</text>
-  <text x="618" y="300" text-anchor="middle" font-size="9" fill="#666">accumulated</text>
-
-  <!-- Dots -->
-  <text x="525" y="348" text-anchor="middle" font-size="14" fill="#aaa">. . .   K / BK iterations   . . .</text>
-
-  <!-- Arrow to store -->
-  <line x1="525" y1="362" x2="525" y2="390" stroke="#444" stroke-width="1.5" marker-end="url(#arr)"/>
-
-  <!-- Store -->
-  <rect x="390" y="396" width="270" height="44" rx="10" fill="#c8e6c9" stroke="#333" stroke-width="2"/>
-  <text x="525" y="424" text-anchor="middle" font-size="12" font-weight="bold" fill="#333">tile_store(C, ..., acc)</text>
-
-  <!-- dot() callout -->
-  <rect x="680" y="138" width="48" height="38" rx="8" fill="#e8eaf6" stroke="#333" stroke-width="1.5"/>
-  <text x="704" y="162" text-anchor="middle" font-size="9" font-weight="bold" fill="#333">dot()</text>
-  <rect x="680" y="270" width="48" height="38" rx="8" fill="#e8eaf6" stroke="#333" stroke-width="1.5"/>
-  <text x="704" y="294" text-anchor="middle" font-size="9" font-weight="bold" fill="#333">dot()</text>
+  <rect x="0" y="0" width="960" height="688" rx="0" fill="#ffffff" stroke="none" stroke-width="1" />
+  <text x="32" y="46" font-size="27" font-weight="650" fill="#172b3a" text-anchor="start">Partition the output. Reuse the tile program.</text>
+  <text x="32" y="76" font-size="14" font-weight="400" fill="#536677" text-anchor="start">program_id chooses an output block; the reduction over K stays inside that program.</text>
+  <line x1="32" y1="100" x2="928" y2="100" stroke="#d8e3e9" stroke-width="1.5" />
+  <rect x="32" y="126" width="368" height="378" rx="12" fill="#f5f8fb" stroke="#d8e3e9" stroke-width="1" />
+  <text x="52" y="155" font-size="14" font-weight="650" fill="#3267a8" text-anchor="start">01 / PARTITION C</text>
+  <text x="52" y="186" font-size="19" font-weight="650" fill="#172b3a" text-anchor="start">One program per output tile</text>
+  <rect x="56" y="218" width="100" height="62" rx="6" fill="#3267a8" stroke="none" stroke-width="1" />
+  <text x="106" y="255" font-size="14" font-weight="400" fill="#ffffff" text-anchor="middle">pid (0, 0)</text>
+  <rect x="164" y="218" width="100" height="62" rx="6" fill="#eef3fb" stroke="none" stroke-width="1" />
+  <text x="214" y="255" font-size="14" font-weight="400" fill="#3267a8" text-anchor="middle">pid (0, 1)</text>
+  <rect x="272" y="218" width="100" height="62" rx="6" fill="#eef3fb" stroke="none" stroke-width="1" />
+  <text x="322" y="255" font-size="14" font-weight="400" fill="#3267a8" text-anchor="middle">…</text>
+  <rect x="56" y="288" width="100" height="62" rx="6" fill="#eef3fb" stroke="none" stroke-width="1" />
+  <text x="106" y="325" font-size="14" font-weight="400" fill="#3267a8" text-anchor="middle">pid (1, 0)</text>
+  <rect x="164" y="288" width="100" height="62" rx="6" fill="#eef3fb" stroke="none" stroke-width="1" />
+  <text x="214" y="325" font-size="14" font-weight="400" fill="#3267a8" text-anchor="middle">pid (1, 1)</text>
+  <rect x="272" y="288" width="100" height="62" rx="6" fill="#eef3fb" stroke="none" stroke-width="1" />
+  <text x="322" y="325" font-size="14" font-weight="400" fill="#3267a8" text-anchor="middle">…</text>
+  <rect x="56" y="358" width="100" height="62" rx="6" fill="#eef3fb" stroke="none" stroke-width="1" />
+  <text x="106" y="395" font-size="14" font-weight="400" fill="#3267a8" text-anchor="middle">…</text>
+  <rect x="164" y="358" width="100" height="62" rx="6" fill="#eef3fb" stroke="none" stroke-width="1" />
+  <text x="214" y="395" font-size="14" font-weight="400" fill="#3267a8" text-anchor="middle">…</text>
+  <rect x="272" y="358" width="100" height="62" rx="6" fill="#eef3fb" stroke="none" stroke-width="1" />
+  <text x="322" y="395" font-size="14" font-weight="400" fill="#3267a8" text-anchor="middle">…</text>
+  <text x="56" y="465" font-size="14" font-weight="400" fill="#172b3a" text-anchor="start" font-family="DejaVu Sans Mono, SFMono-Regular, Consolas, monospace" xml:space="preserve">Tile shape: BM × BN</text>
+  <text x="56" y="488" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Mask partial tiles at the edges.</text>
+  <rect x="448" y="126" width="480" height="378" rx="12" fill="#e8f5f4" stroke="#d8e3e9" stroke-width="1" />
+  <text x="468" y="155" font-size="14" font-weight="650" fill="#087f8c" text-anchor="start">02 / EXECUTE</text>
+  <text x="468" y="186" font-size="19" font-weight="650" fill="#172b3a" text-anchor="start">The same reduction for every tile</text>
+  <text x="470" y="232" font-size="14" font-weight="400" fill="#172b3a" text-anchor="start" font-family="DejaVu Sans Mono, SFMono-Regular, Consolas, monospace" xml:space="preserve">acc = zeros((BM, BN), dtype='f32')</text>
+  <text x="470" y="267" font-size="14" font-weight="400" fill="#172b3a" text-anchor="start" font-family="DejaVu Sans Mono, SFMono-Regular, Consolas, monospace" xml:space="preserve">for offset in tile_range(0, K, BK):</text>
+  <text x="470" y="302" font-size="14" font-weight="400" fill="#172b3a" text-anchor="start" font-family="DejaVu Sans Mono, SFMono-Regular, Consolas, monospace" xml:space="preserve">    left = A.load((row, offset))</text>
+  <text x="470" y="337" font-size="14" font-weight="400" fill="#172b3a" text-anchor="start" font-family="DejaVu Sans Mono, SFMono-Regular, Consolas, monospace" xml:space="preserve">    right = B.load((offset, column))</text>
+  <text x="470" y="372" font-size="14" font-weight="400" fill="#172b3a" text-anchor="start" font-family="DejaVu Sans Mono, SFMono-Regular, Consolas, monospace" xml:space="preserve">    acc = dot(left, right, acc)</text>
+  <text x="470" y="407" font-size="14" font-weight="400" fill="#172b3a" text-anchor="start" font-family="DejaVu Sans Mono, SFMono-Regular, Consolas, monospace" xml:space="preserve">C.store((row, column), acc)</text>
+  <line x1="406" y1="317" x2="440" y2="317" stroke="#536677" stroke-width="1.5" marker-end="url(#arrow)" />
+  <rect x="32" y="540" width="896" height="68" rx="12" fill="#f3eff9" stroke="#d8e3e9" stroke-width="1" />
+  <text x="52" y="566" font-size="14" font-weight="650" fill="#7357aa" text-anchor="start">THE COMPILER SELECTS A SUPPORTED HARDWARE LOWERING</text>
+  <text x="52" y="591" font-size="14" font-weight="400" fill="#172b3a" text-anchor="start">SIMD-group matrix fragments · Metal 4 cooperative tensors · eligible NAX fragment schedules</text>
+  <line x1="32" y1="640" x2="928" y2="640" stroke="#d8e3e9" stroke-width="1.5" />
+  <text x="32" y="667" font-size="14" font-weight="400" fill="#536677" text-anchor="start">The logical ownership and K reduction stay the same; precision and layout limits still apply.</text>
 </svg>

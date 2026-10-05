@@ -1,90 +1,75 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 920" font-family="'Comfortaa', 'Nunito', 'Varela Round', system-ui, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 926" role="img" aria-labelledby="title description" font-family="Inter, DejaVu Sans, Arial, sans-serif">
+  <title id="title">From Python to an Apple GPU kernel</title>
+  <desc id="description">A typed compute graph or a Python kernel enters planning and lowering. Graph discovery checks supported reduction laws; fusion uses exact min-cut for bipartite conflicts and greedy selection otherwise. Tile IR lowers to Metal IR, then MSL and Apple's compiler. Native dispatch and optional measured MLX selection are distinct runtime paths.</desc>
   <defs>
-    <style>
-      @import url('https://fonts.googleapis.com/css2?family=Comfortaa:wght@400;600;700&amp;display=swap');
-    </style>
-    <marker id="arrow" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-      <path d="M 0 1 L 8 5 L 0 9 z" fill="#444"/>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M1 1L8 5L1 9" fill="none" stroke="#536677" stroke-width="1.5" stroke-linejoin="round" />
     </marker>
   </defs>
-
-  <!-- Background -->
-  <rect width="680" height="920" fill="#fff"/>
-
-  <!-- ====== Stage 1: Input Python code ====== -->
-  <text x="340" y="36" text-anchor="middle" font-size="17" font-weight="bold" fill="#2563eb">Input Python code</text>
-
-  <rect x="120" y="50" width="440" height="120" rx="16" fill="#fff" stroke="#333" stroke-width="2"/>
-  <text font-family="'JetBrains Mono', 'Fira Code', 'SF Mono', Menlo, monospace" font-size="13" fill="#333">
-    <tspan x="148" y="80" fill="#7c3aed">@metile.kernel</tspan>
-    <tspan x="148" y="100" fill="#7c3aed">def</tspan><tspan fill="#333"> matmul(A, B, C, M, N, K, ...):</tspan>
-    <tspan x="168" y="120">acc = metile.zeros((BM, BN))</tspan>
-    <tspan x="168" y="140" fill="#7c3aed">for</tspan><tspan fill="#333"> k </tspan><tspan fill="#7c3aed">in</tspan><tspan fill="#333"> metile.tile_range(...):</tspan>
-    <tspan x="188" y="156" fill="#888">acc = metile.dot(a, b, acc)</tspan>
-  </text>
-
-  <!-- Arrow -->
-  <line x1="340" y1="170" x2="340" y2="210" stroke="#444" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="356" y="196" font-size="12" fill="#555" font-style="italic">trace</text>
-
-  <!-- ====== Stage 2: Tile IR ====== -->
-  <text x="340" y="234" text-anchor="middle" font-size="17" font-weight="bold" fill="#2563eb">Tile IR</text>
-
-  <rect x="120" y="248" width="440" height="100" rx="16" fill="#fce4ec" stroke="#333" stroke-width="2"/>
-  <text x="340" y="278" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">Hardware-agnostic operations</text>
-
-  <rect x="160" y="292" width="360" height="40" rx="10" fill="#fff9c4" stroke="#333" stroke-width="1.5"/>
-  <text x="340" y="317" text-anchor="middle" font-size="13" fill="#333">Dot, TileLoad, TileStore, ForRange, Zeros, ...</text>
-
-  <!-- Arrow -->
-  <line x1="340" y1="348" x2="340" y2="388" stroke="#444" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="356" y="374" font-size="12" fill="#555" font-style="italic">lower</text>
-
-  <!-- ====== Stage 3: Metal IR ====== -->
-  <text x="340" y="412" text-anchor="middle" font-size="17" font-weight="bold" fill="#2563eb">Metal IR</text>
-
-  <rect x="120" y="426" width="440" height="120" rx="16" fill="#fce4ec" stroke="#333" stroke-width="2"/>
-  <text x="340" y="456" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">Apple GPU primitives</text>
-
-  <!-- Two sub-boxes side by side -->
-  <rect x="145" y="468" width="190" height="60" rx="10" fill="#bbdefb" stroke="#333" stroke-width="1.5"/>
-  <text x="240" y="494" text-anchor="middle" font-size="12" font-weight="bold" fill="#333">Simdgroup MMA</text>
-  <text x="240" y="512" text-anchor="middle" font-size="11" fill="#555">M1 / M2 / M3</text>
-
-  <rect x="345" y="468" width="190" height="60" rx="10" fill="#bbdefb" stroke="#333" stroke-width="1.5"/>
-  <text x="440" y="494" text-anchor="middle" font-size="12" font-weight="bold" fill="#333">Tensor Ops</text>
-  <text x="440" y="512" text-anchor="middle" font-size="11" fill="#555">M4+</text>
-
-  <!-- Arrow -->
-  <line x1="340" y1="546" x2="340" y2="586" stroke="#444" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="356" y="572" font-size="12" fill="#555" font-style="italic">optimize</text>
-
-  <!-- ====== Stage 4: Optimization Passes ====== -->
-  <text x="340" y="610" text-anchor="middle" font-size="17" font-weight="bold" fill="#2563eb">Optimization Passes</text>
-
-  <rect x="120" y="624" width="440" height="56" rx="16" fill="#fce4ec" stroke="#333" stroke-width="2"/>
-  <rect x="145" y="636" width="390" height="30" rx="8" fill="#fff9c4" stroke="#333" stroke-width="1.5"/>
-  <text x="340" y="657" text-anchor="middle" font-size="11" fill="#333">vectorize, serpentine MMA, double-buffer, split-K, swizzle, fold</text>
-
-  <!-- Arrow -->
-  <line x1="340" y1="680" x2="340" y2="720" stroke="#444" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="356" y="706" font-size="12" fill="#555" font-style="italic">emit</text>
-
-  <!-- ====== Stage 5: MSL Source ====== -->
-  <text x="340" y="744" text-anchor="middle" font-size="17" font-weight="bold" fill="#2563eb">MSL Source</text>
-
-  <rect x="120" y="758" width="440" height="72" rx="16" fill="#fff" stroke="#333" stroke-width="2"/>
-  <text font-family="'JetBrains Mono', 'Fira Code', 'SF Mono', Menlo, monospace" font-size="11" fill="#555">
-    <tspan x="148" y="782">[[kernel]] void mtile_matmul(</tspan>
-    <tspan x="168" y="798">device float* A [[buffer(0)]], ...)</tspan>
-    <tspan x="148" y="814">{ ... simdgroup_multiply_accumulate ... }</tspan>
-  </text>
-
-  <!-- Arrow -->
-  <line x1="340" y1="830" x2="340" y2="860" stroke="#444" stroke-width="2" marker-end="url(#arrow)"/>
-  <text x="356" y="851" font-size="12" fill="#555" font-style="italic">xcrun metal -O2</text>
-
-  <!-- ====== Stage 6: Binary ====== -->
-  <rect x="120" y="866" width="440" height="40" rx="16" fill="#c8e6c9" stroke="#333" stroke-width="2"/>
-  <text x="340" y="892" text-anchor="middle" font-size="15" font-weight="bold" fill="#333">Metal Compute Pipeline (.metallib)</text>
+  <rect x="0" y="0" width="960" height="926" rx="0" fill="#ffffff" stroke="none" stroke-width="1" />
+  <text x="32" y="46" font-size="27" font-weight="650" fill="#172b3a" text-anchor="start">From Python to an Apple GPU kernel</text>
+  <text x="32" y="76" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Two entry points share the compiler; MLX adds its own validation and selection gates.</text>
+  <line x1="32" y1="100" x2="928" y2="100" stroke="#d8e3e9" stroke-width="1.5" />
+  <rect x="32" y="124" width="432" height="134" rx="12" fill="#eef3fb" stroke="#d8e3e9" stroke-width="1" />
+  <text x="52" y="153" font-size="14" font-weight="650" fill="#3267a8" text-anchor="start">GRAPH FRONTEND</text>
+  <text x="52" y="184" font-size="19" font-weight="650" fill="#172b3a" text-anchor="start">A typed compute graph</text>
+  <text x="52" y="213" font-size="14" font-weight="400" fill="#536677" text-anchor="start">GraphBuilder or a supported integration.</text>
+  <text x="52" y="235" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Shapes, dtypes, uses, and state stay explicit.</text>
+  <rect x="496" y="124" width="432" height="134" rx="12" fill="#e8f5f4" stroke="#d8e3e9" stroke-width="1" />
+  <text x="516" y="153" font-size="14" font-weight="650" fill="#087f8c" text-anchor="start">KERNEL FRONTEND</text>
+  <text x="516" y="184" font-size="19" font-weight="650" fill="#172b3a" text-anchor="start">A Python tile program</text>
+  <text x="516" y="213" font-size="14" font-weight="400" fill="#536677" text-anchor="start">@metile.kernel with top-level tensor views.</text>
+  <text x="516" y="235" font-size="14" font-weight="400" fill="#536677" text-anchor="start">constexpr values specialize the program.</text>
+  <line x1="248" y1="264" x2="248" y2="286" stroke="#536677" stroke-width="1.5" marker-end="url(#arrow)" />
+  <line x1="712" y1="264" x2="712" y2="286" stroke="#536677" stroke-width="1.5" marker-end="url(#arrow)" />
+  <rect x="32" y="294" width="432" height="174" rx="12" fill="#f5f8fb" stroke="#d8e3e9" stroke-width="1" />
+  <text x="52" y="323" font-size="14" font-weight="650" fill="#3267a8" text-anchor="start">MATCH + FUSE</text>
+  <text x="52" y="354" font-size="19" font-weight="650" fill="#172b3a" text-anchor="start">Choose legal graph regions</text>
+  <text x="52" y="383" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Recognize private attention subgraphs.</text>
+  <text x="52" y="405" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Check the online-reduction certificate.</text>
+  <text x="52" y="427" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Use min-cut for bipartite conflicts;</text>
+  <text x="52" y="449" font-size="14" font-weight="400" fill="#536677" text-anchor="start">use deterministic greedy selection otherwise.</text>
+  <rect x="496" y="294" width="432" height="174" rx="12" fill="#f5f8fb" stroke="#d8e3e9" stroke-width="1" />
+  <text x="516" y="323" font-size="14" font-weight="650" fill="#087f8c" text-anchor="start">TRACE</text>
+  <text x="516" y="354" font-size="19" font-weight="650" fill="#172b3a" text-anchor="start">Build Tile IR</text>
+  <text x="516" y="383" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Record loads, stores, dot, and reductions.</text>
+  <text x="516" y="405" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Keep loops, masks, layouts, and precision.</text>
+  <text x="516" y="427" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Pointwise GEMM epilogues are expressions,</text>
+  <text x="516" y="449" font-size="14" font-weight="400" fill="#536677" text-anchor="start">not whole-kernel activation templates.</text>
+  <path d="M248 468V490H172V508" fill="none" stroke="#536677" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)" />
+  <path d="M712 468V490H172" fill="none" stroke="#536677" stroke-width="1.5" stroke-linejoin="round" />
+  <rect x="32" y="516" width="280" height="168" rx="12" fill="#f5f8fb" stroke="#d8e3e9" stroke-width="1" />
+  <text x="52" y="545" font-size="14" font-weight="650" fill="#3267a8" text-anchor="start">01 / PLAN</text>
+  <text x="52" y="576" font-size="19" font-weight="650" fill="#172b3a" text-anchor="start">Plan the schedule</text>
+  <text x="52" y="605" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Use declared tile sizes.</text>
+  <text x="52" y="627" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Choose backend and geometry.</text>
+  <text x="52" y="649" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Check schedule requirements.</text>
+  <rect x="340" y="516" width="280" height="168" rx="12" fill="#f5f8fb" stroke="#d8e3e9" stroke-width="1" />
+  <text x="360" y="545" font-size="14" font-weight="650" fill="#7357aa" text-anchor="start">02 / LOWER</text>
+  <text x="360" y="576" font-size="19" font-weight="650" fill="#172b3a" text-anchor="start">Build and optimize IR</text>
+  <text x="360" y="605" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Lower to Metal IR.</text>
+  <text x="360" y="627" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Fold, vectorize, and stage.</text>
+  <text x="360" y="649" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Make sync and MMA explicit.</text>
+  <rect x="648" y="516" width="280" height="168" rx="12" fill="#f5f8fb" stroke="#d8e3e9" stroke-width="1" />
+  <text x="668" y="545" font-size="14" font-weight="650" fill="#c17134" text-anchor="start">03 / COMPILE</text>
+  <text x="668" y="576" font-size="19" font-weight="650" fill="#172b3a" text-anchor="start">MSL → Metal toolchain</text>
+  <text x="668" y="605" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Emit MSL from Metal IR.</text>
+  <text x="668" y="627" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Compile offline when supported;</text>
+  <text x="668" y="649" font-size="14" font-weight="400" fill="#536677" text-anchor="start">use a supported JIT fallback.</text>
+  <line x1="316" y1="594" x2="334" y2="594" stroke="#536677" stroke-width="1.5" marker-end="url(#arrow)" />
+  <line x1="624" y1="594" x2="642" y2="594" stroke="#536677" stroke-width="1.5" marker-end="url(#arrow)" />
+  <path d="M788 684V706H248V728" fill="none" stroke="#536677" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)" />
+  <path d="M788 706H712V728" fill="none" stroke="#536677" stroke-width="1.5" stroke-linejoin="round" marker-end="url(#arrow)" />
+  <rect x="32" y="736" width="432" height="128" rx="12" fill="#f5f8fb" stroke="#d8e3e9" stroke-width="1" />
+  <text x="52" y="765" font-size="14" font-weight="650" fill="#7357aa" text-anchor="start">NATIVE RUNTIME</text>
+  <text x="52" y="796" font-size="19" font-weight="650" fill="#172b3a" text-anchor="start">Dispatch the compiled pipeline</text>
+  <text x="52" y="825" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Bind buffers and check pipeline limits.</text>
+  <text x="52" y="847" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Custom kernels need their own numerical tests.</text>
+  <rect x="496" y="736" width="432" height="128" rx="12" fill="#e8f5f4" stroke="#d8e3e9" stroke-width="1" />
+  <text x="516" y="765" font-size="14" font-weight="650" fill="#087f8c" text-anchor="start">OPTIONAL MLX INTEGRATION</text>
+  <text x="516" y="796" font-size="19" font-weight="650" fill="#172b3a" text-anchor="start">Validate, measure, then choose</text>
+  <text x="516" y="825" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Race valid candidates against native MLX.</text>
+  <text x="516" y="847" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Keep the native path when a candidate fails.</text>
+  <line x1="32" y1="878" x2="928" y2="878" stroke="#d8e3e9" stroke-width="1.5" />
+  <text x="32" y="905" font-size="14" font-weight="400" fill="#536677" text-anchor="start">Apple's compiler emits device code. Neither a schedule nor a symbolic proof establishes a speedup.</text>
 </svg>

@@ -13,10 +13,22 @@ dev = [
     "ruff>=0.4",
     "vulture>=2.11",
 ]
+benchmarks = [
+    "matplotlib>=3.8",
+]
 docs = [
     "sphinx>=7.0",
     "furo>=2024.1",
     "sphinx-copybutton>=0.5",
+]
+mlx = [
+    "mlx>=0.31",
+    "metile-kernels==0.0.1",
+]
+mlx-lm = [
+    "mlx>=0.31",
+    "mlx-lm>=0.31",
+    "metile-kernels==0.0.1",
 ]
 
 [build-system]
@@ -24,7 +36,7 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["metile*"]
+include = ["metile", "metile.*"]
 
 [tool.ruff]
 line-length = 100
@@ -50,14 +62,22 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"benchmarks/*.py" = ["E402"]
+# B023: the timing helpers take the work as a closure and call it before returning, so a
+# closure built in a sweep loop never outlives the iteration that built it. Binding each
+# captured tensor as a default argument would only obscure what is being measured.
+"benchmarks/*.py" = ["E402", "B023"]
+"benchmarks/**/*.py" = ["E402", "B023"]
+"benchmarks/plots/render_diagrams.py" = ["RUF001"]
 "examples/*.py" = ["E402"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["metile"]
+known-first-party = ["metile", "metile_kernels"]
 
 [tool.ruff.format]
 quote-style = "double"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "slow: loads a real model from the Hugging Face cache; skipped when none is present",
+]

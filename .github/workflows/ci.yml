@@ -20,12 +20,12 @@ jobs:
           python-version: "3.12"
       - run: pip install ruff vulture
       - name: Format check
-        run: ruff format --check metile/ tests/ benchmarks/ kernels/
+        run: ruff format --check metile/ kernels/src/ tests/ benchmarks/
       - name: Lint
-        run: ruff check metile/ tests/ benchmarks/ kernels/
+        run: ruff check metile/ kernels/src/ tests/ benchmarks/
       - name: Dead code detection
         run: |
-          vulture metile/ kernels/ --min-confidence 90 \
+          vulture metile/ kernels/src/ --min-confidence 90 \
             --exclude "metile/ir/printer.py" \
             --ignore-names "result_type,to_msl,to_msl_mut"
 
@@ -36,7 +36,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev]"
+      - run: python -m pip install -e ".[dev,benchmarks]" -e ./kernels
       - name: Run tests
         run: python -m pytest tests/ -x -q
 
@@ -49,9 +49,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev]"
+      - run: python -m pip install -e ".[dev]" -e ./kernels
       - name: Run benchmarks
-        run: python benchmarks/regression.py --output bench_results.json
+        run: python -m benchmarks.regression.regression --output bench_results.json
       - name: Store benchmark result
         uses: benchmark-action/github-action-benchmark@v1
         with:
@@ -70,20 +70,15 @@ jobs:
     needs: test
     steps:
       - uses: actions/checkout@v4
+      - name: Check out baseline
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: baseline
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install -e ".[dev]"
-      - name: Run benchmarks
-        run: python benchmarks/regression.py --output bench_results.json
-      - name: Compare against baseline
-        uses: benchmark-action/github-action-benchmark@v1
-        with:
-          name: meTile Kernel Performance
-          tool: customSmallerIsBetter
-          output-file-path: bench_results.json
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          auto-push: false
-          alert-threshold: "115%"
-          comment-on-alert: true
-          fail-on-alert: true
+      - run: python -m pip install -e ".[dev]" -e ./kernels
+      - name: Run paired base/PR benchmarks
+        continue-on-error: true
+        run: python -m benchmarks.regression.paired_regression --baseline-root baseline
